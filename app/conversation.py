@@ -553,10 +553,12 @@ def handle_message(
         return _result(
             "gift_gold",
             f"Gift {_fmt_rupees(rupees)} of digital gold? Confirm "
-            "and I'll ask for the recipient's details next.",
+            "to send it — the recipient can be named when you "
+            "confirm (params.recipient), or left unnamed.",
             action={
                 "type": "confirm_gift",
-                "params": {"amount_rupees": str(rupees)},
+                "params": {"amount_rupees": str(rupees),
+                           "recipient": None},
             },
             suggestions=["Confirm gift"],
         )

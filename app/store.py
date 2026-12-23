@@ -34,6 +34,18 @@ CREATE TABLE IF NOT EXISTS purchases (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS gifts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    recipient TEXT,
+    amount_rupees TEXT NOT NULL,
+    grams TEXT NOT NULL,
+    price_per_gram TEXT NOT NULL,
+    price_stale INTEGER NOT NULL DEFAULT 0,
+    idempotency_key TEXT UNIQUE,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sips (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),

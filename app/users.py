@@ -42,6 +42,17 @@ def holdings(user_id: str) -> dict:
             (Decimal(r["amount_rupees"]) for r in purchases), Decimal("0"))
         total_grams = sum(
             (Decimal(r["grams"]) for r in purchases), Decimal("0"))
+        # Gifted gold has left the sender's account, so it is NOT in
+        # the holdings totals above; it is reported separately so
+        # the outflow stays visible (see app/gifts.py).
+        gift_rows = conn.execute(
+            "SELECT amount_rupees, grams FROM gifts WHERE user_id = ?",
+            (user["id"],),
+        ).fetchall()
+        total_gifted = sum(
+            (Decimal(r["amount_rupees"]) for r in gift_rows), Decimal("0"))
+        total_gifted_grams = sum(
+            (Decimal(r["grams"]) for r in gift_rows), Decimal("0"))
         sip_rows = conn.execute(
             "SELECT * FROM sips WHERE user_id = ? ORDER BY id",
             (user["id"],),
@@ -52,6 +63,9 @@ def holdings(user_id: str) -> dict:
             "total_grams": str(money.to_grams(total_grams)),
             "total_invested_rupees": str(money.to_rupees(total_invested)),
             "purchase_count": len(purchases),
+            "gift_count": len(gift_rows),
+            "total_gifted_rupees": str(money.to_rupees(total_gifted)),
+            "total_gifted_grams": str(money.to_grams(total_gifted_grams)),
             "active_sip_count": sum(
                 1 for s in sips if s["status"] == "active"),
             "sips": sips,
