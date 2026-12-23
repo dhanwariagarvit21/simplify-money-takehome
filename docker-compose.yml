@@ -1,0 +1,14 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      # GOLD_PRICE_PER_GRAM: "13500"   # override simulated live price
+      # PRICE_SOURCE_DOWN: "1"         # simulate price-source outage
+      DB_PATH: /app/data/app.db
+    volumes:
+      - app-data:/app/data
+
+volumes:
+  app-data:
