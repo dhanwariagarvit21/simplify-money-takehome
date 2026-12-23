@@ -563,7 +563,7 @@ def handle_message(
 
     # 10. One-time purchase. User chose one-time: no SIP re-nudge.
     if re.search(
-        r"\bbuy\b|purchase|kharid|invest|one[ -]?time|lena hai|le lo"
+        r"\bbuy\b|purchase|kharid|invest|one[ -]?time|lena hai|le lo|chahiye"
         r"|start investing|shuru karna",
         lowered,
     ) and (has_gold or amount is not None or "invest" in lowered):
