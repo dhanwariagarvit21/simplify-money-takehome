@@ -2,7 +2,8 @@
 throwaway database) and walks the whole journey a reviewer would:
 
 health -> chat buy intent -> confirm purchase -> duplicate purchase
-(idempotency) -> SIP create -> tick 3 instalments -> re-tick (no
+(idempotency) -> chat gift -> confirm gift -> duplicate gift ->
+SIP create -> tick 3 instalments -> re-tick (no
 double charge) -> pause -> tick while paused -> holdings/ledger/
 events reconstruction.
 
@@ -66,6 +67,36 @@ def main() -> int:
               r.status_code == 200 and r.json()["idempotent_replay"]
               and r.json()["purchase_id"] == purchase["purchase_id"])
 
+        r = c.post("/chat", json={
+            "user_id": "verify-user",
+            "message": "gift 100 gold to my sister"})
+        chat = r.json()
+        check("chat gift intent",
+              chat["intent"] == "gift_gold"
+              and chat["action"]["type"] == "confirm_gift",
+              chat["reply"])
+
+        action = chat["action"]
+        action["params"]["recipient"] = "sister"
+        r = c.post("/chat/confirm", json={
+            "user_id": "verify-user", "action": action,
+            "idempotency_key": "verify-gift-1"})
+        gift = r.json()
+        check("confirm gift executes",
+              r.status_code == 200
+              and gift["amount_rupees"] == "100.00"
+              and gift["recipient"] == "sister",
+              f"{gift.get('amount_rupees')} -> "
+              f"{gift.get('grams')} g for {gift.get('recipient')}")
+
+        r = c.post("/gifts", json={
+            "user_id": "verify-user", "amount_rupees": "100",
+            "recipient": "sister",
+            "idempotency_key": "verify-gift-1"})
+        check("duplicate gift replays, no double charge",
+              r.status_code == 200 and r.json()["idempotent_replay"]
+              and r.json()["gift_id"] == gift["gift_id"])
+
         r = c.post("/sips", json={
             "user_id": "verify-user", "amount_rupees": "100",
             "frequency": "monthly", "start_date": "2026-01-31",
@@ -93,21 +124,26 @@ def main() -> int:
               r.json()["executed_count"] == 0)
 
         holdings = c.get("/users/verify-user/holdings").json()
-        check("holdings: ₹310 invested, 4 purchases",
+        check("holdings: ₹310 invested, 4 purchases, ₹100 gifted "
+              "(gift not in holdings)",
               holdings["total_invested_rupees"] == "310.00"
-              and holdings["purchase_count"] == 4,
-              f"grams={holdings['total_grams']}")
+              and holdings["purchase_count"] == 4
+              and holdings["total_gifted_rupees"] == "100.00"
+              and holdings["gift_count"] == 1,
+              f"grams={holdings['total_grams']} "
+              f"gifted_grams={holdings['total_gifted_grams']}")
 
         ledger = c.get("/users/verify-user/ledger").json()["entries"]
-        check("ledger has 4 entries (1 purchase + 3 instalments)",
-              len(ledger) == 4
+        check("ledger has 5 entries (purchase + gift + 3 instalments)",
+              len(ledger) == 5
               and [e["kind"] for e in ledger]
-              == ["purchase"] + ["sip_instalment"] * 3)
+              == ["purchase", "gift_sent"] + ["sip_instalment"] * 3)
 
         events = c.get("/users/verify-user/events").json()["events"]
         types = [e["type"] for e in events]
         check("events reconstruct the journey",
               types == ["chat_message", "purchase_executed",
+                        "chat_message", "gift_executed",
                         "sip_created",
                         "sip_instalment_executed",
                         "sip_instalment_executed",

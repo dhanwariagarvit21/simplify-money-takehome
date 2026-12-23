@@ -1,7 +1,8 @@
 # Kuber Gold Backend — Simplify Money take-home
 
 Backend reproducing/extending the Kuber.AI digital-gold journey:
-conversation with nudging, one-time gold purchase, recurring gold SIP.
+conversation with nudging, one-time gold purchase, gold SIP,
+and gifting.
 Built in chunks; see "Status" below.
 
 ## Run it (one command)
@@ -21,7 +22,8 @@ macOS/Linux:
 
 Both scripts create `.venv` if missing, install
 `requirements.txt`, and start uvicorn on port 8000. Then verify
-the whole golden path (chat -> purchase -> SIP -> tick -> ledger):
+the whole golden path (chat -> purchase -> gift -> SIP -> tick
+-> holdings/ledger/events):
 
 ```bash
 .venv\Scripts\python scripts\verify.py   # Windows
@@ -61,19 +63,23 @@ Chat never executes a purchase itself: it returns a structured
 cancel_sip / confirm_gift). The client shows the reply, the user
 confirms, and the client posts the action to `POST /chat/confirm`
 with an idempotency key — or calls the execution endpoints
-directly. Amounts are re-validated and the price re-fetched at
-execution time; the chat quote is never trusted as the charge. Intents handled: one-time buy,
+directly. `confirm_gift` takes an optional `params.recipient`
+identifier, named at confirmation time (or left unnamed).
+Amounts are re-validated and the price re-fetched at execution
+time; the chat quote is never trusted as the charge. Intents
+handled: one-time buy,
 start/pause/cancel SIP, gift gold, advice questions, amount
 questions ("how much gold for ₹500?"), gold-vs-FD, family claims,
 vague "gold", off-topic (ITR, cab, weather…), prompt injection /
 system-prompt extraction, greetings — in English and Hinglish
 ("har mahine 100 ka gold SIP", "10 rupees me kitna gold milega").
 
-## Execution API (chunk 3)
+## Execution API
 
 | Endpoint | What it does |
 |---|---|
 | `POST /purchases` | One-time purchase. `idempotency_key` required |
+| `POST /gifts` | Gift gold; optional `recipient` identifier |
 | `POST /sips` | Create SIP (`daily`/`weekly`/`monthly`) |
 | `POST /sips/{id}/pause` \| `/resume` \| `/cancel` | SIP state machine |
 | `POST /sips/tick` | Execute due instalments up to `as_of_date` |
@@ -95,6 +101,11 @@ curl -s localhost:8000/sips -H 'content-type: application/json' \
 curl -s localhost:8000/sips/tick -H 'content-type: application/json' \
   -d '{"as_of_date":"2026-03-31"}'
 
+# Gift ₹100 of gold (same idempotency rules as purchases)
+curl -s localhost:8000/gifts -H 'content-type: application/json' \
+  -d '{"user_id":"garvit","amount_rupees":"100","recipient":"sister",
+       "idempotency_key":"gift-1"}'
+
 curl -s localhost:8000/users/garvit/holdings
 curl -s localhost:8000/users/garvit/events
 ```
@@ -102,7 +113,7 @@ curl -s localhost:8000/users/garvit/events
 ## Tests
 
 ```bash
-python -m pytest -q   # 103 tests
+python -m pytest -q   # 124 tests
 ```
 
 ## Structure
@@ -116,9 +127,11 @@ app/
   conversation.py  chunk 2: intent routing + nudges (POST /chat)
   execution.py     chunk 3: idempotency + purchase/ledger writes
   purchases.py     chunk 3: one-time purchase (POST /purchases)
+  gifts.py         chunk 4: gift execution (POST /gifts, confirm_gift)
   sips.py          chunk 3: SIP lifecycle + scheduler tick
   users.py         chunk 3: holdings / ledger / events
 scripts/verify.py  golden-path verification (PASS/FAIL per step)
+WALKTHROUGH.md     ~4-minute demo recording script, verified commands
 run.bat / run.sh   verified one-command run (no Docker needed)
 tests/
 ```
@@ -129,9 +142,10 @@ tests/
 - [x] Chunk 2 — conversation intent routing + nudging (POST /chat)
 - [x] Chunk 3 — purchase + SIP lifecycle, idempotency, ledger,
       holdings/events, verify script, Docker route-around
-- [ ] Chunk 4 — hardening, decision log completion, walkthrough
+- [x] Chunk 4 — gift execution, decision log completion, AI
+      disclosure, known limitations, walkthrough script
 
-## Decision log (so far; completed in chunk 4)
+## Decision log
 
 1. **Deterministic routing, not an LLM, for intent and actions.**
    Rejected: LLM-first chat. Why: reviewers must run this offline
@@ -197,9 +211,77 @@ tests/
     primary, actually-tested path and `scripts/verify.py` proves
     the golden path end to end; the compose file stays as an
     alternative, labelled unverified.
+12. **Gift is a purchase that leaves your account, under the same
+    money rules.** `confirm_gift` executes through
+    `POST /chat/confirm` (and `POST /gifts` directly) with the
+    identical contract as a purchase: idempotency key required,
+    amount re-validated, price re-fetched at execution, stale
+    disclosed, price outage charges nothing and doesn't burn the
+    key. The recipient is an optional identifier named at
+    confirmation time (chat proposes amount only; the client adds
+    `params.recipient`, or the gift is unnamed), and it is part of
+    the idempotency fingerprint, so reusing a key for a different
+    recipient is a 409. Gifted grams are excluded from the
+    sender's holdings totals — the gold is no longer theirs — and
+    reported separately (`total_gifted_rupees`/`_grams`,
+    `gift_count`), with a `gift_sent` ledger entry and
+    `gift_executed` event. Rejected alternative: modelling gift as
+    a purchase row, which would have inflated holdings and needed
+    filtering in every totals query.
 
-## AI disclosure (placeholder — completed in chunk 4)
+## AI disclosure
 
-AI coding tools were used during development, as the assignment
-encourages; tools and one concrete case where AI output was wrong
-will be documented here before submission.
+I used an AI coding assistant (Muse, "Teja") to scaffold and
+build this backend in four chunks, under my direction: I set the
+scope of each chunk, reviewed what came back, ran the tests and
+the verify script myself, and pushed each chunk only after
+checking it. The design decisions in the log above are the ones I
+asked for and signed off on; the deterministic conversation engine
+(decision 1) was chosen partly so the service needs no LLM API key
+to run or review.
+
+Two concrete cases where the AI's output was wrong and testing
+caught it:
+
+- **"sau ka gold chahiye" was not recognised as a buy intent.**
+  The Hinglish amount extraction handled "das rupaye ka sona" but
+  the bare "sau ka gold" phrasing fell through routing. A
+  conversation test for that exact message failed, and the
+  number-word/context rules were fixed until it passed.
+- **`ensure_user` had a check-then-insert race.** The first
+  version looked the user up and inserted if missing; under 8
+  concurrent first requests for the same user (the concurrent-
+  duplicate purchase test), threads raced the unique
+  `external_id` index and some requests errored. Fixed by
+  switching to `INSERT OR IGNORE` + `SELECT`, with the 8-thread
+  test kept as the regression test.
+
+I don't claim I typed every line; I do claim I can explain every
+decision above and that the test suite (124 tests) is what I
+relied on to catch the cases where the generated code was wrong.
+
+## Unfinished / known limitations
+
+- **Docker Compose is unverified.** My machine is Windows 10 Home,
+  where Docker Desktop needs Pro/WSL2, so `docker compose up` has
+  not been run end to end; I plan to verify it on a Windows 11 Pro
+  machine. The verified path is `run.bat`/`run.sh` (decision 11).
+- **Gift recipient is an identifier only.** There is no recipient
+  account, claim flow, or notification; no other user's holdings
+  are credited when a gift executes.
+- **The price source is simulated.** `app/price.py` serves the
+  `GOLD_PRICE_PER_GRAM` env var or a labelled hardcoded fallback
+  (₹13,500/g), not a live SafeGold/partner feed. The
+  stale/unavailable behaviour around it is real and tested; the
+  feed itself is not wired.
+- **No authentication or authorisation.** `user_id` is
+  caller-supplied and trusted; anyone can read any user's
+  holdings/ledger/events or transact as them. Fine for a
+  take-home, not for production.
+- **SQLite, single node.** Writers serialise on `BEGIN IMMEDIATE`;
+  that is correct but does not scale horizontally. A production
+  version would move to Postgres with the same idempotency and
+  uniqueness constraints.
+- **The LLM hook is a stub.** `llm_rephrase` in
+  `app/conversation.py` is wired but off and has no provider
+  behind it; replies are exactly the deterministic text.
