@@ -134,17 +134,20 @@ def _add_column(conn, table, column, decl):
 def ensure_user(conn: sqlite3.Connection, external_id: str) -> int:
     """Return internal user id for a caller-supplied id, creating
     the user row on first sight. Idempotent."""
-    row = conn.execute(
-        "SELECT id FROM users WHERE external_id = ?", (external_id,)
-    ).fetchone()
-    if row is not None:
-        return row[0]
-    cur = conn.execute(
-        "INSERT INTO users (created_at, external_id) VALUES (?, ?)",
+    # INSERT OR IGNORE + SELECT, not check-then-insert: concurrent
+    # first requests for the same user would otherwise race the
+    # unique external_id index (caught by the concurrent-duplicate
+    # purchase test).
+    conn.execute(
+        "INSERT OR IGNORE INTO users (created_at, external_id)"
+        " VALUES (?, ?)",
         (utcnow_iso(), external_id),
     )
     conn.commit()
-    return cur.lastrowid
+    row = conn.execute(
+        "SELECT id FROM users WHERE external_id = ?", (external_id,)
+    ).fetchone()
+    return row[0]
 
 
 def log_event(
