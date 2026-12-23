@@ -1,15 +1,15 @@
 """FastAPI application entrypoint.
 
-Chunk 1 scope: the app boots, /health answers, the database is
-initialised. Conversation, purchase, and SIP routers land in
-chunks 2-3 (see app/conversation.py, app/purchases.py, app/sips.py).
+Chunk 1: app boots, /health answers, database initialised.
+Chunk 2: POST /chat conversation engine (app/conversation.py).
+Chunk 3 will add purchase + SIP execution routers.
 """
 
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from . import store
+from . import conversation, store
 
 
 @asynccontextmanager
@@ -32,6 +32,6 @@ def health() -> dict:
     return {"status": "ok"}
 
 
-# Chunk 2: app.include_router(conversation.router)  # POST /chat
-# Chunk 3: app.include_router(purchases.router)     # POST /purchases
-# Chunk 3: app.include_router(sips.router)          # /sips CRUD + tick
+app.include_router(conversation.router)  # POST /chat
+# Chunk 3: app.include_router(purchases.router)  # POST /purchases
+# Chunk 3: app.include_router(sips.router)       # /sips CRUD + tick

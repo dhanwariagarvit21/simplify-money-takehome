@@ -75,7 +75,11 @@ def utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def connect(db_path: str = DB_PATH) -> sqlite3.Connection:
+def connect(db_path: str | None = None) -> sqlite3.Connection:
+    # Resolved at call time so tests/deployments can set DB_PATH in
+    # the environment after import.
+    if db_path is None:
+        db_path = os.environ.get("DB_PATH", DB_PATH)
     if db_path != ":memory:":
         os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
     conn = sqlite3.connect(db_path)
@@ -87,7 +91,33 @@ def connect(db_path: str = DB_PATH) -> sqlite3.Connection:
 
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    # Migration for databases created before external_id existed:
+    # the API accepts caller-supplied user ids (int or string), which
+    # map to our internal integer primary key via this column.
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
+    if "external_id" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN external_id TEXT")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_external_id"
+        " ON users(external_id)"
+    )
     conn.commit()
+
+
+def ensure_user(conn: sqlite3.Connection, external_id: str) -> int:
+    """Return internal user id for a caller-supplied id, creating
+    the user row on first sight. Idempotent."""
+    row = conn.execute(
+        "SELECT id FROM users WHERE external_id = ?", (external_id,)
+    ).fetchone()
+    if row is not None:
+        return row[0]
+    cur = conn.execute(
+        "INSERT INTO users (created_at, external_id) VALUES (?, ?)",
+        (utcnow_iso(), external_id),
+    )
+    conn.commit()
+    return cur.lastrowid
 
 
 def log_event(conn: sqlite3.Connection, user_id, type_: str, payload: dict) -> None:
