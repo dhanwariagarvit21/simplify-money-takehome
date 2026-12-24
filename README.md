@@ -264,7 +264,7 @@ tests/
 
 ## AI disclosure
 
-I used an AI coding assistant (Muse, "Teja") to scaffold and
+I used an AI coding assistants (Muse and copilot) to scaffold and
 build this backend in four chunks, under my direction: I set the
 scope of each chunk, reviewed what came back, ran the tests and
 the verify script myself, and pushed each chunk only after
@@ -288,10 +288,6 @@ caught it:
   `external_id` index and some requests errored. Fixed by
   switching to `INSERT OR IGNORE` + `SELECT`, with the 8-thread
   test kept as the regression test.
-
-I don't claim I typed every line; I do claim I can explain every
-decision above and that the test suite (124 tests) is what I
-relied on to catch the cases where the generated code was wrong.
 
 ## Unfinished / known limitations
 
