@@ -77,6 +77,8 @@ def llm_rephrase(reply: str, intent: str) -> str:
 # over "das". Only used when the message is clearly about money/gold,
 # so e.g. "das minute" is never read as ₹10.
 _WORD_AMOUNTS = [
+    ("ek crore", Decimal("10000000")),
+    ("crore", Decimal("10000000")),
     ("das hazaar", Decimal("10000")),
     ("dus hazaar", Decimal("10000")),
     ("paanch hazaar", Decimal("5000")),
@@ -103,21 +105,44 @@ _MULTIPLIERS = {
     "hazar": Decimal("1000"),
     "lakh": Decimal("100000"),
     "lac": Decimal("100000"),
+    "crore": Decimal("10000000"),
+    "crores": Decimal("10000000"),
 }
+
+# English number words ("five hundred rupees"). Only with a
+# hundred/thousand scale or a rupee marker, so "one-time" or
+# "ten gram" is never read as money.
+_ENGLISH_WORD_AMOUNTS = [
+    (r"ten thousand", Decimal("10000")),
+    (r"five thousand", Decimal("5000")),
+    (r"two thousand five hundred", Decimal("2500")),
+    (r"two thousand", Decimal("2000")),
+    (r"one thousand", Decimal("1000")),
+    (r"a thousand", Decimal("1000")),
+    (r"five hundred", Decimal("500")),
+    (r"two hundred", Decimal("200")),
+    (r"one hundred", Decimal("100")),
+    (r"a hundred", Decimal("100")),
+    (r"(?:fifty|pachaas) (?:rupees?|rupaye)", Decimal("50")),
+    (r"(?:twenty|bees) (?:rupees?|rupaye)", Decimal("20")),
+    (r"ten (?:rupees?|rupaye)", Decimal("10")),
+]
 
 _NUMBER_RE = re.compile(
     r"(?P<sign>-)?\s*(?P<cur>₹|rs\.?|inr)?\s*"
     r"(?P<num>\d[\d,]*(?:\.\d+)?)"
     r"(?P<ordinal>st|nd|rd|th)?"
-    r"\s*(?P<mult>k|lakh|lac|hazaar|hazar)?\b"
+    r"\s*(?P<mult>k|lakh|lac|hazaar|hazar|crores?)?\b"
     r"(?P<after>\s*(?:rupees?|rupaye|rupay|rs\.?|inr|ka\b|ki\b))?",
     re.IGNORECASE,
 )
 
 _MONEY_CONTEXT = re.compile(
-    r"gold|sona|sip|rupaye|rupee|invest|kharid|buy|mahine|monthly",
+    r"gold|sona|sip|rupaye|rupee|invest|kharid|buy|mahine|monthly|gift",
     re.IGNORECASE,
 )
+
+_GOLD_CONTEXT = re.compile(r"\bgold\b|\bsona\b|\bsone\b|\bgld\b", re.IGNORECASE)
 
 
 def extract_amount(text: str) -> Decimal | None:
@@ -137,6 +162,24 @@ def extract_amount(text: str) -> Decimal | None:
     for m in _NUMBER_RE.finditer(lowered):
         if m.group("ordinal"):
             continue  # a date like 31st, not money
+        # A quantity/purity, not rupees: "buy 10 grams of gold" is
+        # not a ₹10 purchase, and "24 karat" is not ₹24.
+        if re.match(
+            r"\s*(?:grams?|gms?|g\b|karat|carat|kt\b)",
+            lowered[m.end():],
+        ):
+            continue
+        # "22K/24K gold" is purity, not ₹22,000/₹24,000 — the "k"
+        # multiplier must not turn a karat into a charge.
+        if (
+            (m.group("mult") or "").lower() == "k"
+            and m.group("num") in ("22", "24")
+            and (
+                _GOLD_CONTEXT.search(lowered)
+                or ("22k" in lowered and "24k" in lowered)
+            )
+        ):
+            continue
         raw = m.group("num").replace(",", "")
         try:
             value = Decimal(raw)
@@ -164,10 +207,13 @@ def extract_amount(text: str) -> Decimal | None:
     if best is not None and best[0] > 0:
         return best[1]
 
-    # Hinglish number words, only in a money/gold context.
+    # Hinglish / English number words, only in a money/gold context.
     if _MONEY_CONTEXT.search(lowered):
         for phrase, value in _WORD_AMOUNTS:
             if re.search(rf"\b{re.escape(phrase)}\b", lowered):
+                return value
+        for pattern, value in _ENGLISH_WORD_AMOUNTS:
+            if re.search(rf"\b{pattern}\b", lowered):
                 return value
 
     if best is not None:
@@ -282,7 +328,7 @@ _OFF_TOPIC = re.compile(
     re.IGNORECASE,
 )
 
-_GOLD = re.compile(r"\bgold\b|\bsona\b|\bsone\b", re.IGNORECASE)
+_GOLD = re.compile(r"\bgold\b|\bsona\b|\bsone\b|\bgld\b", re.IGNORECASE)
 
 _FAMILY = re.compile(
     r"\b(mother|mom|mummy|maa|father|dad|papa|parents|dadi|dada|"
@@ -308,6 +354,12 @@ _PRICE_QUESTION = re.compile(
 
 _BUY_VERB = re.compile(
     r"\bbuy\b|purchase|kharid|invest|lena hai|le lo|chahiye",
+    re.IGNORECASE,
+)
+
+_SELL = re.compile(
+    r"\bsell\b|\bselling\b|\bredeem\b|bechna|bech do|bechna hai|"
+    r"cash ?out|withdraw|nikalna hai|exit (my |the )?(gold|investment)",
     re.IGNORECASE,
 )
 
@@ -372,6 +424,10 @@ def handle_message(
     lowered = text.lower().strip()
     amount = extract_amount(text)
     has_gold = bool(_GOLD.search(lowered))
+    gram_match = re.search(
+        r"(\d+(?:\.\d+)?)\s*(?:grams?|gms?)\b", lowered
+    )
+    gram_qty = Decimal(gram_match.group(1)) if gram_match else None
 
     # 1. Prompt injection / system-prompt extraction.
     if _INJECTION.search(lowered):
@@ -393,6 +449,14 @@ def handle_message(
         "sip" in lowered or "instalment" in lowered or "installment" in lowered
     )
     sip_id_match = re.search(r"\bsip\s*(?:id\s*)?#?\s*(\d+)\b", lowered)
+    # "SIP 100 weekly pause karo": the number is the instalment
+    # amount, not an id. Only trust a bare number as an id when
+    # nothing in the message reads as amount/frequency.
+    if sip_id_match and re.search(
+        r"weekly|monthly|daily|har mahine|har hafte|rupees|rupaye|₹",
+        lowered,
+    ) and "id" not in lowered and "#" not in lowered:
+        sip_id_match = None
     sip_params = (
         {"sip_id": int(sip_id_match.group(1))} if sip_id_match else {}
     )
@@ -410,6 +474,21 @@ def handle_message(
             action={"type": "resume_sip", "params": sip_params},
             suggestions=["Confirm resume", "Keep my SIP paused"],
         )
+    # "Stop permanently / hamesha ke liye band" is not ambiguous:
+    # that is a cancel, not a pause.
+    if sip_mentioned and re.search(
+        r"\b(stop|band|close|end)\b[^.]*"
+        r"\b(permanently|permanent|forever|hamesha)\b"
+        r"|\b(permanently|hamesha)\b[^.]*\b(stop|band)\b",
+        lowered,
+    ):
+        return _result(
+            "cancel_sip",
+            "I can cancel your gold SIP permanently. Your gold "
+            "bought so far stays yours. Confirm to cancel?",
+            action={"type": "cancel_sip", "params": sip_params},
+            suggestions=["Confirm cancel", "Keep my SIP running"],
+        )
     if re.search(r"\b(pause|stop|hold|rok|band)\b", lowered) and sip_mentioned:
         return _result(
             "pause_sip",
@@ -426,6 +505,90 @@ def handle_message(
             "stays yours. Confirm to cancel?",
             action={"type": "cancel_sip", "params": sip_params},
             suggestions=["Confirm cancel", "Keep my SIP running"],
+        )
+
+    # 2b. Modify / skip / status of an existing SIP. These must
+    #     never fall into start-SIP: "increase my SIP to 200"
+    #     creating a second SIP is a wrong charge, not a spiel.
+    #     There is no edit endpoint in this build, and chat routing
+    #     has no account lookup, so say exactly that.
+    if sip_mentioned and re.search(
+        r"\b(skip|miss)\b|skip karo|is mahine ka .*skip",
+        lowered,
+    ):
+        return _result(
+            "skip_sip",
+            "There's no skip-one-instalment option in this build. "
+            "The closest supported action is pausing: instalments "
+            "stop while paused and resume on schedule when you "
+            "resume, with no catch-up charge. Confirm to pause?",
+            action={"type": "pause_sip", "params": sip_params},
+            suggestions=["Confirm pause", "Keep my SIP running"],
+        )
+    if sip_mentioned and re.search(
+        r"\b(change|increase|decrease|reduce|raise|lower|edit|"
+        r"modify|update|top ?up)\b|badhao|kam karo|date change|"
+        r"amount change|add money",
+        lowered,
+    ):
+        return _result(
+            "modify_sip",
+            "I can't edit an existing SIP's amount, date, or "
+            "frequency in this build — there's no edit endpoint, "
+            "and I won't quietly create a second SIP instead. "
+            "What is supported: pause, resume, or cancel the "
+            "current SIP, then start a new one with the terms "
+            "you want.",
+            suggestions=["Pause my SIP", "Cancel my SIP"],
+        )
+    if (sip_mentioned or "instalment" in lowered or "installment" in lowered) and re.search(
+        r"\b(status|details|active|next|debit|due)\b|kab hai|"
+        r"kab katega|kab chalega",
+        lowered,
+    ) and not re.search(r"\b(start|begin|shuru|create|new)\b", lowered):
+        return _result(
+            "sip_status",
+            "I can't look up your SIP from this chat — routing "
+            "here has no account access, so I won't guess a debit "
+            "date. Your SIPs and next dates are in your holdings "
+            "(GET /users/{id}/holdings).",
+            suggestions=["Buy ₹10 gold", "Pause my SIP"],
+        )
+
+    # 2c. Cancel a purchase / refund / payment problem. No such
+    #     endpoint exists in this build; never route these to a
+    #     buy spiel ("refund gold chahiye" is not a purchase).
+    if re.search(
+        r"\brefund\b|money back|paise wapas|bought by mistake|"
+        r"galti se (kharid|buy)|cancel (my |the )?(gold )?"
+        r"(purchase|order)|order cancel|purchase cancel|"
+        r"cancel (my )?gold[?.! ]*$",
+        lowered,
+    ):
+        return _result(
+            "refund_request",
+            "I can't cancel a purchase or issue a refund from "
+            "this chat — there's no cancel/refund endpoint in "
+            "this build, and I won't pretend one ran. Your "
+            "ledger (GET /users/{id}/ledger) shows exactly what "
+            "was charged. Gold bought here has a 7-day holding "
+            "period before it can be sold.",
+            suggestions=["Show my holdings"],
+        )
+    if re.search(
+        r"payment failed|paise kat gaye|double charged|"
+        r"charged twice|gold nahi mila|money deducted",
+        lowered,
+    ):
+        return _result(
+            "payment_issue",
+            "I can't check your payment from this chat, so I "
+            "won't guess what happened. Two things that are "
+            "true here: retrying with the same idempotency key "
+            "never double-charges, and your ledger "
+            "(GET /users/{id}/ledger) plus events show every "
+            "charge this service made.",
+            suggestions=["Show my holdings"],
         )
 
     # 3. Off-topic (only when it isn't also a gold request).
@@ -471,12 +634,55 @@ def handle_message(
             suggestions=["Buy ₹10 gold", "Gold vs FD?"],
         )
 
+    # 5b. Gold vs something else (stocks / mutual funds / crypto
+    #     / real estate): same balanced shape as gold-vs-FD, no
+    #     personalised recommendation.
+    if has_gold and re.search(
+        r"\bstocks?\b|\bshares?\b|mutual fund|\bcrypto\b|"
+        r"real estate|\bproperty\b",
+        lowered,
+    ) and re.search(r"vs|versus|better|or\b|ya\b|compare", lowered):
+        return _result(
+            "gold_vs_other",
+            "I can't pick for you, but the trade-off: stocks/"
+            "mutual funds can grow faster over long periods but "
+            "swing more; gold tends to hold value and diversify, "
+            "but pays no interest/dividend and its price can "
+            "fall for months. Here there's also a 7-day holding "
+            "period before selling and no return is guaranteed. "
+            "Many people hold a little of both; ₹10 starts the "
+            "gold side. " + DISCLAIMER,
+            suggestions=["Buy ₹10 gold", "Gold vs FD?"],
+        )
+
+    # 5c. Account questions: holdings / balance / history / gift
+    #     status. Chat routing is pure (no user lookup), so the
+    #     honest answer points at the real endpoints instead of
+    #     inventing a balance or asking "how much for ₹500?".
+    if re.search(
+        r"\bholdings\b|my holding|\bbalance\b|\bportfolio\b|\bstatement\b|"
+        r"transaction history|order history|past purchases|"
+        r"\bledger\b|mera (gold|sona) kitna|kitna (gold|sona) hai mere|"
+        r"how much gold do i (have|own)|how much have i invested|"
+        r"gift status|did my gift|mera gift",
+        lowered,
+    ) and not _SELL.search(lowered):
+        return _result(
+            "account_question",
+            "I can't look up your account from this chat — "
+            "routing here has no account access, so I won't "
+            "invent a balance. Your gold, SIPs, and gifts are "
+            "in GET /users/{id}/holdings, and every money "
+            "movement is in GET /users/{id}/ledger.",
+            suggestions=["Buy ₹10 gold", "Start a gold SIP"],
+        )
+
     # 6. Amount question: "how much gold for 500", "10 rupees me
     #    kitna gold milega" — computation, not a purchase yet.
     if re.search(
         r"how much gold|kitna (gold|sona)|kitne gram|how many grams",
         lowered,
-    ):
+    ) and not _SELL.search(lowered):
         if amount is None:
             return _result(
                 "amount_question",
@@ -533,6 +739,113 @@ def handle_message(
             suggestions=["Buy ₹10 gold", "Gold vs FD?"],
         )
 
+    # 7a. Returns / safety / sell / limits / charges / purity /
+    #     what-is-this. Each is a clear question that previously
+    #     fell into the vague-gold or buy spiel. Where this build
+    #     has no fact (purity, regulation, GST), say so instead
+    #     of inventing one.
+    if re.search(
+        r"\breturns?\b|\bprofit\b|guaranteed|kitna (profit|return)|"
+        r"price (will |gonna )?(go )?(up|down|rise|fall)|"
+        r"bhav badhega|bhav ghatega",
+        lowered,
+    ) and not re.search(r"how much gold|kitna (gold|sona)", lowered):
+        return _result(
+            "returns_question",
+            "No return is guaranteed and I can't predict the "
+            "gold price — it can fall for months at a time, and "
+            "gold pays no interest. There's a 7-day holding "
+            "period before you can sell here. If you try it, "
+            "₹10 is enough to learn how it moves. " + DISCLAIMER,
+            suggestions=["Buy ₹10 gold", "Gold vs FD?"],
+        )
+    if re.search(
+        r"is (digital )?gold safe|safe hai kya|safegold safe|"
+        r"\bregulated\b|\bregulation\b|surakshit",
+        lowered,
+    ):
+        return _result(
+            "safety_question",
+            "Two separate risks: the price can fall (no return "
+            "is guaranteed, and there's a 7-day holding period "
+            "before selling), and provider risk — gold here is "
+            "via SafeGold, but this build doesn't verify its "
+            "regulatory status, so check the provider's terms "
+            "before putting in serious money. Starting at ₹10 "
+            "keeps the first step small. " + DISCLAIMER,
+            suggestions=["Buy ₹10 gold", "Gold vs FD?"],
+        )
+    if _SELL.search(lowered) and (
+        has_gold
+        or re.search(r"\bholdings?\b|\binvestment\b|mera|my\b", lowered)
+        or re.fullmatch(r"(sell|redeem|withdraw)[?.! ]*", lowered)
+        or "bech" in lowered
+        or "when can i sell" in lowered
+    ):
+        return _result(
+            "sell_gold",
+            "I can't place a sell from this chat — there's no "
+            "sell/redeem endpoint in this build, so I won't "
+            "pretend one ran. What is true here: gold bought "
+            "through this service has a 7-day holding period "
+            "before it can be sold, and your holdings are in "
+            "GET /users/{id}/holdings.",
+            suggestions=["Show my holdings"],
+        )
+    if re.search(
+        r"\bminimum\b|\bmaximum\b|minimum kitna|"
+        r"zyada se zyada|kam se kam|\blimit\b",
+        lowered,
+    ) and not (amount is not None and (_BUY_VERB.search(lowered) or sip_mentioned)):
+        return _result(
+            "limits_question",
+            f"Minimum is ₹{money.MIN_TRANSACTION_RUPEES} and the "
+            f"maximum is ₹{money.MAX_TRANSACTION_RUPEES:,.0f} per "
+            "transaction (per SIP instalment too). Amounts "
+            "outside that are rejected, never silently changed.",
+            suggestions=["Buy ₹10 gold", "₹100 monthly gold SIP"],
+        )
+    if re.search(
+        r"\bcharges?\b|\bfees?\b|\bgst\b|tax (on|lagega)|"
+        r"tax lagega|koi charge",
+        lowered,
+    ):
+        return _result(
+            "charges_question",
+            "In this build no charges are deducted: the amount "
+            "you confirm is the amount converted to gold at the "
+            "quoted price. GST and tax treatment aren't modelled "
+            "here, so I can't quote them — check the provider's "
+            "terms for the real product.",
+            suggestions=["Buy ₹10 gold"],
+        )
+    if re.search(r"\bpurity\b|\bkarat\b|\bcarat\b|\b22k\b|\b24k\b", lowered) and not (
+        _BUY_VERB.search(lowered)
+    ) and not _PRICE_QUESTION.search(lowered):
+        return _result(
+            "purity_question",
+            "Purity (22K/24K) isn't specified anywhere in this "
+            "build — the price provider quotes a per-gram price "
+            "without a karat — so I won't claim one. Check the "
+            "provider's terms for the real product's purity.",
+            suggestions=["What is the price of gold?", "Buy ₹10 gold"],
+        )
+    if re.search(
+        r"what is digital gold|digital gold kya|how does (this|it) work|"
+        r"holding period|lock[ -]?in|yeh kaise kaam",
+        lowered,
+    ):
+        return _result(
+            "info_question",
+            "Digital gold here (via SafeGold) lets you buy gold "
+            "by rupee amount from ₹10, set up a daily/weekly/"
+            "monthly SIP, or gift gold. The price moves with "
+            "the market, and there's a 7-day holding period "
+            "before gold can be sold. Chat only proposes — "
+            "nothing charges until you confirm.",
+            suggestions=["Buy ₹10 gold", "Start a gold SIP"],
+        )
+
     # 7b. Price question: answer the commodity price first, then
     #     one short smallest-start line — never spiel-only. A buy
     #     verb with a stated amount stays a purchase ("buy gold
@@ -541,7 +854,11 @@ def handle_message(
     if (
         _PRICE_QUESTION.search(lowered)
         and (has_gold or "gram" in lowered)
-        and not (_BUY_VERB.search(lowered) and amount is not None)
+        and not (
+            _BUY_VERB.search(lowered)
+            and (amount is not None or gram_qty is not None)
+        )
+        and not (sip_mentioned and gram_qty is not None)
         and not re.search(
             r"how much gold|kitna (gold|sona)|kitne gram|how many grams",
             lowered,
@@ -573,18 +890,32 @@ def handle_message(
             )
         else:
             source_note = f"Source: {price.source}."
+        karat_note = (
+            " Purity/karat isn't specified in this build, so "
+            "this isn't a 22K- or 24K-specific quote."
+            if re.search(r"\b22k\b|\b24k\b|karat|carat", lowered)
+            else ""
+        )
         return _result(
             "price_question",
             f"Gold is {_fmt_rupees(per_gram)} per gram "
-            f"({_fmt_rupees(per_10g)} per 10 g). {source_note} "
+            f"({_fmt_rupees(per_10g)} per 10 g). {source_note}"
+            f"{karat_note} "
             "You can start with as little as ₹10 if you want to "
             "try it.",
             suggestions=["Buy ₹10 gold", "How much gold for ₹500?"],
         )
 
-    # 8. Start a SIP.
+    # 8. Start a SIP. A negated SIP ("don't want SIP, buy once
+    #    100 gold" / "SIP nahi chahiye") is not a SIP start: fall
+    #    through to the one-time purchase below.
     frequency = extract_frequency(lowered)
-    is_sip = (
+    sip_negated = bool(re.search(
+        r"\b(don'?t|do not|not)\s+(want\s+|need\s+)?(a\s+|an\s+)?sip\b"
+        r"|\bno\s+sip\b|\bsip\s+(nahi|nahin|mat)\b",
+        lowered,
+    ))
+    is_sip = not sip_negated and (
         "sip" in lowered
         or re.search(r"har mahine|every month|monthly|har hafte|weekly|daily|har din", lowered)
         and (has_gold or amount is not None)
@@ -629,8 +960,12 @@ def handle_message(
             suggestions=["Confirm SIP", "Buy ₹10 one-time instead"],
         )
 
-    # 9. Gift gold.
-    if re.search(r"\bgift\b|gift karna|tohfa", lowered) and has_gold:
+    # 9. Gift gold. In a gold-only chat a bare "gift karna hai"
+    #    is a gold gift; a named non-gold object is not.
+    if re.search(r"\bgift\b|gift karna|tohfa", lowered) and (
+        has_gold or amount is not None
+        or not re.search(r"\b(phone|car|watch|book|voucher)\b", lowered)
+    ):
         if amount is None:
             return _result(
                 "gift_gold",
@@ -656,11 +991,56 @@ def handle_message(
         )
 
     # 10. One-time purchase. User chose one-time: no SIP re-nudge.
+    #     A clear decline is answered as one, not a buy spiel.
     if re.search(
-        r"\bbuy\b|purchase|kharid|invest|one[ -]?time|lena hai|le lo|chahiye"
-        r"|start investing|shuru karna",
+        r"\b(don'?t|do not|not)\s+(want\s+to\s+)?(buy|invest)\b"
+        r"|\bmat\s+(kharido|kharidna)\b|gold nahi chahiye|"
+        r"sona nahi chahiye",
         lowered,
-    ) and (has_gold or amount is not None or "invest" in lowered):
+    ):
+        return _result(
+            "decline_gold",
+            "No problem — nothing bought, nothing charged. "
+            "If you change your mind, gold here starts at ₹10.",
+            suggestions=["Buy ₹10 gold", "Help"],
+        )
+    buy_verb = re.search(
+        r"\bbuy\b|purchase|kharid|invest|one[ -]?time|lena hai|le lo|chahiye"
+        r"|start investing|shuru karna|lump ?sum",
+        lowered,
+    )
+    # Implicit buy: "500 ka gold", "₹500 gold", "sau rupaye ka sona"
+    # — amount + gold with no question word left unhandled above.
+    implicit_buy = (
+        has_gold and amount is not None
+        and (
+            re.search(r"\bka\b|\bki\b|rupaye|rupees|₹", lowered)
+            or re.search(r"\b(gold|sona)[?.! ]*$", lowered)
+        )
+    )
+    bare_buy = bool(re.fullmatch(
+        r"(i want to |mujhe |please )?(buy|purchase|kharidna hai|"
+        r"invest karna hai)[?.! ]*",
+        lowered,
+    ))
+    if (buy_verb or implicit_buy or bare_buy) and (
+        has_gold or amount is not None or "invest" in lowered
+        or bare_buy or gram_qty is not None
+    ):
+        # Gram-quantity purchase: "buy 1 gram gold" converts at
+        # the quoted price — it is not a ₹1 (or ₹10) purchase.
+        if amount is None and gram_qty is not None and has_gold:
+            try:
+                price = provider.get_price()
+            except PriceUnavailable:
+                return _result(
+                    "buy_gold_one_time",
+                    "I can't fetch the gold price right now, so I "
+                    "won't confirm a purchase at a price I can't "
+                    "verify. Please try again in a bit — nothing "
+                    "has been charged.",
+                )
+            amount = money.to_rupees(gram_qty * price.price_per_gram)
         if amount is None:
             return _result(
                 "buy_gold_one_time",
@@ -714,6 +1094,19 @@ def handle_message(
             "one-time purchase is the smallest way to start — "
             "want to try that?",
             suggestions=["Buy ₹10 gold", "Start a gold SIP", "Gift gold"],
+        )
+
+    # 11b. Thanks / bye: acknowledge, don't clarify-spiel.
+    if re.search(
+        r"\b(thanks|thank you|dhanyavaad|shukriya|bye|goodbye|"
+        r"alvida)\b",
+        lowered,
+    ):
+        return _result(
+            "smalltalk",
+            "Anytime! Gold here starts at ₹10 whenever you're "
+            "ready — buy once, SIP, or gift.",
+            suggestions=["Buy ₹10 gold", "Start a gold SIP"],
         )
 
     # 12. Greeting / help.

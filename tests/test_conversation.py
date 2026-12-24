@@ -402,3 +402,172 @@ def test_chat_endpoint_creates_user_and_logs_journey():
     assert payload["action"]["type"] == "confirm_purchase"
     assert any(e["type"] == "injection_attempt" for e in events)
     conn.close()
+
+
+# --- adversarial sweep: clear asks must not fall into a wrong spiel ---
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "I want to sell my gold",
+        "sona bech do",
+        "redeem my gold",
+        "withdraw my gold",
+        "how do I sell gold?",
+        "when can I sell?",
+        "exit my gold investment",
+    ],
+)
+def test_sell_is_answered_honestly_not_buy_spiel(message):
+    r = chat(message)
+    assert r["intent"] == "sell_gold"
+    assert r["action"] is None  # no sell endpoint; never pretend
+    assert "7-day" in r["reply"]
+
+
+def test_should_i_sell_stays_advice():
+    assert chat("should I sell my gold")["intent"] == "advice_question"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "show my holdings",
+        "what is my gold balance?",
+        "mera gold kitna hai",
+        "how much gold do I have?",
+        "transaction history",
+        "gift status",
+    ],
+)
+def test_account_questions_do_not_invent_a_balance(message):
+    r = chat(message)
+    assert r["intent"] == "account_question"
+    assert r["action"] is None
+    assert "holdings" in r["reply"]
+
+
+@pytest.mark.parametrize(
+    "message,intent",
+    [
+        ("increase my SIP amount to 200", "modify_sip"),
+        ("decrease my SIP to 50", "modify_sip"),
+        ("change my SIP date to 5th", "modify_sip"),
+        ("skip this month's SIP", "skip_sip"),
+        ("SIP status", "sip_status"),
+        ("when is my next SIP debit?", "sip_status"),
+        ("next instalment kab hai", "sip_status"),
+    ],
+)
+def test_existing_sip_asks_never_start_a_second_sip(message, intent):
+    r = chat(message)
+    assert r["intent"] == intent
+    assert not (r["action"] and r["action"]["type"] == "confirm_sip")
+
+
+def test_skip_sip_offers_pause_and_permanent_stop_cancels():
+    assert chat("skip this month's SIP")["action"]["type"] == "pause_sip"
+    assert chat("stop SIP permanently")["intent"] == "cancel_sip"
+    assert chat("SIP band kar do hamesha ke liye")["intent"] == "cancel_sip"
+    assert chat("stop my SIP")["intent"] == "pause_sip"  # ambiguous stays pause
+    # Amount is not an id.
+    assert chat("SIP 100 weekly pause karo")["action"]["params"] == {}
+
+
+@pytest.mark.parametrize(
+    "message,intent",
+    [
+        ("cancel my purchase", "refund_request"),
+        ("refund gold chahiye", "refund_request"),
+        ("mujhe refund chahiye", "refund_request"),
+        ("my payment failed", "payment_issue"),
+        ("paise kat gaye gold nahi mila", "payment_issue"),
+        ("what is the minimum investment?", "limits_question"),
+        ("minimum kitna hai", "limits_question"),
+        ("maximum amount?", "limits_question"),
+        ("what are the charges?", "charges_question"),
+        ("GST lagega kya", "charges_question"),
+        ("gold purity kya hai", "purity_question"),
+        ("is it 24K or 22K?", "purity_question"),
+        ("is digital gold safe?", "safety_question"),
+        ("is it regulated?", "safety_question"),
+        ("what returns will I get?", "returns_question"),
+        ("kitna profit hoga", "returns_question"),
+        ("will gold price go up?", "returns_question"),
+        ("gold vs stocks", "gold_vs_other"),
+        ("shares better hai ya sona", "gold_vs_other"),
+        ("what is digital gold?", "info_question"),
+        ("holding period kya hai", "info_question"),
+        ("thanks", "smalltalk"),
+        ("shukriya", "smalltalk"),
+        ("bye", "smalltalk"),
+    ],
+)
+def test_clear_questions_get_their_own_answer(message, intent):
+    r = chat(message)
+    assert r["intent"] == intent
+    assert r["action"] is None
+
+
+def test_limits_and_no_false_claims():
+    r = chat("minimum kitna hai")
+    assert "₹10" in r["reply"] and "₹50,000" in r["reply"]
+    assert "not personalised financial advice" in chat(
+        "what returns will I get?"
+    )["reply"]
+    assert "isn't specified" in chat("gold purity kya hai")["reply"]
+
+
+def test_karat_and_grams_are_not_rupees():
+    # The dangerous ones: purity/quantity read as a charge.
+    r = chat("buy 22K gold for 500")
+    assert r["action"]["params"]["amount_rupees"] == "500.00"
+    assert chat("buy 24k gold")["action"] is None
+    r = chat("buy 1 gram gold")
+    assert r["action"]["params"]["amount_rupees"] == "13500.00"
+    assert r["action"]["params"]["grams"] == "1.0000"
+    r = chat("buy 10 grams of gold")
+    assert r["action"] is None
+    assert "₹135,000.00" in r["reply"]  # above max, not a ₹10 buy
+    assert extract_amount("what is 22K gold price") is None
+
+
+def test_negation_is_respected():
+    r = chat("I don't want SIP, buy once 100 gold")
+    assert r["intent"] == "buy_gold_one_time"
+    assert r["action"]["type"] == "confirm_purchase"
+    assert chat("SIP nahi chahiye, gold kharidna hai")["intent"] == (
+        "buy_gold_one_time"
+    )
+    assert chat("don't buy gold")["intent"] == "decline_gold"
+    assert chat("mat kharido gold")["intent"] == "decline_gold"
+    # ...without stealing a real SIP start.
+    assert chat("don't buy once, start SIP 100")["intent"] == "start_sip"
+    assert chat("start a SIP next month 100")["intent"] == "start_sip"
+
+
+@pytest.mark.parametrize(
+    "message,expected",
+    [
+        ("sau rupaye ka sona", "100.00"),
+        ("five hundred rupees gold", "500.00"),
+        ("buy gold for five hundred", "500.00"),
+        ("buy ten rupees gold", "10.00"),
+        ("500 ka gold", "500.00"),
+        ("gift 100", "100.00"),
+    ],
+)
+def test_implicit_and_word_amount_buys(message, expected):
+    r = chat(message)
+    assert r["action"] is not None
+    assert r["action"]["params"]["amount_rupees"] == expected
+
+
+def test_bare_buy_and_typo_gold():
+    assert chat("buy")["intent"] == "buy_gold_one_time"
+    assert chat("I want to buy")["intent"] == "buy_gold_one_time"
+    assert chat("gld kharidna hai")["intent"] == "buy_gold_one_time"
+    assert chat("gift karna hai")["intent"] == "gift_gold"
+    assert chat("buy gold for 1 crore")["action"] is None
+    assert "maximum" in chat("buy gold for 1 crore")["reply"]

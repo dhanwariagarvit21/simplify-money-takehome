@@ -163,6 +163,6 @@ key — restart normally and `buy-2` succeeds as a first charge."
 
 ## Close (15s)
 
-Say: "147 tests cover this, including 8-thread concurrent
+Say: "203 tests cover this, including 8-thread concurrent
 duplicates charging once. The README has the full decision log,
 what's unfinished, and the AI disclosure."
