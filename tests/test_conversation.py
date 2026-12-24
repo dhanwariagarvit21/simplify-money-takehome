@@ -157,7 +157,40 @@ def test_sip_without_amount_asks():
 def test_pause_and_cancel_sip():
     assert chat("pause my SIP")["action"]["type"] == "pause_sip"
     assert chat("cancel my SIP")["action"]["type"] == "cancel_sip"
-    assert chat("SIP band karo")["intent"] in {"pause_sip", "cancel_sip"}
+    # Ambiguous stop/band maps to reversible pause, not terminal cancel.
+    assert chat("stop my SIP")["intent"] == "pause_sip"
+    assert chat("SIP band karo")["intent"] == "pause_sip"
+
+
+@pytest.mark.parametrize("message", [
+    "resume my SIP",
+    "resume SIP",
+    "restart my SIP",
+    "unpause my SIP",
+    "start my SIP again",
+    "SIP resume karo",
+    "SIP phir se start karo",
+    "mera SIP chalu karo",
+])
+def test_resume_sip_variants(message):
+    r = chat(message)
+    assert r["intent"] == "resume_sip"
+    assert r["action"]["type"] == "resume_sip"
+    assert "resume" in r["reply"].lower()
+
+
+def test_resume_sip_with_id_carries_params():
+    r = chat("resume SIP 3")
+    assert r["action"]["params"] == {"sip_id": 3}
+    assert chat("pause SIP id 2")["action"]["params"] == {"sip_id": 2}
+
+
+def test_start_sip_not_stolen_by_resume():
+    r = chat("start a gold SIP")
+    assert r["intent"] == "start_sip"
+    r = chat("start SIP of 100 monthly")
+    assert r["intent"] == "start_sip"
+    assert r["action"]["type"] == "confirm_sip"
 
 
 # --- questions, advice, comparison, family ------------------------------

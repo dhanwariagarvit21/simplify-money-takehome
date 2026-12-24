@@ -169,3 +169,23 @@ def test_chat_confirm_creates_sip(client):
     assert r.json()["frequency"] == "monthly"
     assert r.json()["amount_rupees"] == "100.00"
     assert r.json()["status"] == "active"
+
+
+def test_chat_confirm_resume_sip(client):
+    sip_id = create(client).json()["sip_id"]
+    assert client.post(f"/sips/{sip_id}/pause", json={}).json()["status"] \
+        == "paused"
+    chat = client.post("/chat", json={
+        "user_id": "u1", "message": f"resume SIP {sip_id}"}).json()
+    assert chat["intent"] == "resume_sip"
+    assert chat["action"] == {"type": "resume_sip",
+                               "params": {"sip_id": sip_id}}
+    r = client.post("/chat/confirm", json={
+        "user_id": "u1", "action": chat["action"]})
+    assert r.status_code == 200
+    assert r.json()["status"] == "active"
+    # Without sip_id, confirm refuses rather than guessing.
+    r = client.post("/chat/confirm", json={
+        "user_id": "u1",
+        "action": {"type": "resume_sip", "params": {}}})
+    assert r.status_code == 422

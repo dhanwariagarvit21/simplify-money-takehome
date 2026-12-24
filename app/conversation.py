@@ -383,16 +383,40 @@ def handle_message(
             suggestions=["Buy ₹10 gold", "Start a gold SIP"],
         )
 
-    # 2. Pause / cancel SIP (before start-SIP matching).
-    if re.search(r"\b(pause|stop|hold|rok|band)\b", lowered) and (
+    # 2. Resume / pause / cancel SIP (before start-SIP matching, so
+    #    "resume my SIP" / "SIP phir se start karo" never falls into
+    #    the start-SIP spiel; a plain "start a SIP" still starts one).
+    #    Ambiguous "stop my SIP" / "SIP band karo" map to pause, not
+    #    cancel: pause is reversible, cancel is terminal, so the
+    #    safer reading wins unless the user says cancel/end/khatam.
+    sip_mentioned = (
         "sip" in lowered or "instalment" in lowered or "installment" in lowered
+    )
+    sip_id_match = re.search(r"\bsip\s*(?:id\s*)?#?\s*(\d+)\b", lowered)
+    sip_params = (
+        {"sip_id": int(sip_id_match.group(1))} if sip_id_match else {}
+    )
+    if sip_mentioned and re.search(
+        r"\b(resume|restart|unpause)\b"
+        r"|phir se (start|shuru|chalu)"
+        r"|start\b[^.]*\bagain\b|dobara (start|shuru|chalu)"
+        r"|chalu karo|resume karo",
+        lowered,
     ):
+        return _result(
+            "resume_sip",
+            "I can resume your paused gold SIP — instalments will "
+            "run again on its schedule. Confirm to resume?",
+            action={"type": "resume_sip", "params": sip_params},
+            suggestions=["Confirm resume", "Keep my SIP paused"],
+        )
+    if re.search(r"\b(pause|stop|hold|rok|band)\b", lowered) and sip_mentioned:
         return _result(
             "pause_sip",
             "I can pause your gold SIP — no instalments will run "
             "while it's paused, and you can resume anytime. "
             "Confirm to pause?",
-            action={"type": "pause_sip", "params": {}},
+            action={"type": "pause_sip", "params": sip_params},
             suggestions=["Confirm pause", "Keep my SIP running"],
         )
     if re.search(r"\b(cancel|end|close|khatam)\b", lowered) and "sip" in lowered:
@@ -400,7 +424,7 @@ def handle_message(
             "cancel_sip",
             "I can cancel your gold SIP. Your gold bought so far "
             "stays yours. Confirm to cancel?",
-            action={"type": "cancel_sip", "params": {}},
+            action={"type": "cancel_sip", "params": sip_params},
             suggestions=["Confirm cancel", "Keep my SIP running"],
         )
 

@@ -58,7 +58,7 @@ def chat_confirm(request: ChatConfirmRequest) -> dict:
     Amounts are re-validated and the price is re-fetched at
     execution time (the chat quote is never trusted as the charge),
     so a stale or tampered action cannot transact at a made-up
-    price. pause/cancel actions need params.sip_id; confirm_gift
+    price. pause/resume/cancel actions need params.sip_id; confirm_gift
     takes an optional params.recipient identifier.
     """
     action_type = request.action.get("type")
@@ -88,7 +88,7 @@ def chat_confirm(request: ChatConfirmRequest) -> dict:
             params.get("recipient"),
             request.idempotency_key,
         )
-    if action_type in ("pause_sip", "cancel_sip"):
+    if action_type in ("pause_sip", "resume_sip", "cancel_sip"):
         sip_id = params.get("sip_id")
         if sip_id is None:
             raise HTTPException(
@@ -97,12 +97,13 @@ def chat_confirm(request: ChatConfirmRequest) -> dict:
             )
         return sips.transition_sip(
             int(sip_id),
-            "pause" if action_type == "pause_sip" else "cancel",
+            {"pause_sip": "pause", "resume_sip": "resume",
+             "cancel_sip": "cancel"}[action_type],
             external_user_id,
         )
     raise HTTPException(
         status_code=422,
         detail=f"unsupported action type {action_type!r}; expected "
                "confirm_purchase, confirm_sip, confirm_gift, pause_sip, "
-               "or cancel_sip",
+               "resume_sip, or cancel_sip",
     )

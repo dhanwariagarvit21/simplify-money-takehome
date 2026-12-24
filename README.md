@@ -59,7 +59,7 @@ curl -s localhost:8000/chat -H 'content-type: application/json' \
 ```
 
 Chat never executes a purchase itself: it returns a structured
-`confirm_*` action (confirm_purchase / confirm_sip / pause_sip /
+`confirm_*` action (confirm_purchase / confirm_sip / pause_sip / resume_sip /
 cancel_sip / confirm_gift). The client shows the reply, the user
 confirms, and the client posts the action to `POST /chat/confirm`
 with an idempotency key — or calls the execution endpoints
@@ -115,7 +115,7 @@ curl -s localhost:8000/users/garvit/events
 ## Tests
 
 ```bash
-python -m pytest -q   # 136 tests
+python -m pytest -q   # 147 tests
 ```
 
 ## Structure
@@ -259,7 +259,7 @@ caught it:
   test kept as the regression test.
 
 I don't claim I typed every line; I do claim I can explain every
-decision above and that the test suite (136 tests) is what I
+decision above and that the test suite (147 tests) is what I
 relied on to catch the cases where the generated code was wrong.
 
 ## Unfinished / known limitations
