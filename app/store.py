@@ -34,6 +34,18 @@ CREATE TABLE IF NOT EXISTS purchases (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS gifts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    recipient TEXT,
+    amount_rupees TEXT NOT NULL,
+    grams TEXT NOT NULL,
+    price_per_gram TEXT NOT NULL,
+    price_stale INTEGER NOT NULL DEFAULT 0,
+    idempotency_key TEXT UNIQUE,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sips (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
@@ -82,10 +94,15 @@ def connect(db_path: str | None = None) -> sqlite3.Connection:
         db_path = os.environ.get("DB_PATH", DB_PATH)
     if db_path != ":memory:":
         os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
+    # Writers serialise on BEGIN IMMEDIATE (see purchases/sips); a
+    # generous busy timeout makes a concurrent duplicate wait for the
+    # first writer and then see its idempotency record, instead of
+    # erroring with "database is locked".
+    conn.execute("PRAGMA busy_timeout=30000")
     return conn
 
 
@@ -101,31 +118,74 @@ def init_db(conn: sqlite3.Connection) -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_external_id"
         " ON users(external_id)"
     )
+    # Chunk 3 migrations (additive only, safe on chunk 1/2 databases).
+    _add_column(conn, "purchases", "sip_id", "INTEGER REFERENCES sips(id)")
+    _add_column(conn, "purchases", "scheduled_date", "TEXT")
+    _add_column(conn, "purchases", "price_stale", "INTEGER NOT NULL DEFAULT 0")
+    _add_column(conn, "sips", "day_of_month", "INTEGER")
+    _add_column(conn, "sips", "paused_at", "TEXT")
+    _add_column(conn, "idempotency_keys", "scope", "TEXT")
+    _add_column(conn, "idempotency_keys", "request_fingerprint", "TEXT")
+    # One instalment per SIP per scheduled date, enforced by the DB
+    # itself: even if tick logic had a bug, a double charge for the
+    # same scheduled instalment cannot be inserted.
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_purchases_sip_schedule"
+        " ON purchases(sip_id, scheduled_date)"
+        " WHERE sip_id IS NOT NULL AND scheduled_date IS NOT NULL"
+    )
     conn.commit()
+
+
+def _add_column(conn, table, column, decl):
+    columns = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in columns:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
 
 
 def ensure_user(conn: sqlite3.Connection, external_id: str) -> int:
     """Return internal user id for a caller-supplied id, creating
     the user row on first sight. Idempotent."""
-    row = conn.execute(
-        "SELECT id FROM users WHERE external_id = ?", (external_id,)
-    ).fetchone()
-    if row is not None:
-        return row[0]
-    cur = conn.execute(
-        "INSERT INTO users (created_at, external_id) VALUES (?, ?)",
+    # INSERT OR IGNORE + SELECT, not check-then-insert: concurrent
+    # first requests for the same user would otherwise race the
+    # unique external_id index (caught by the concurrent-duplicate
+    # purchase test).
+    conn.execute(
+        "INSERT OR IGNORE INTO users (created_at, external_id)"
+        " VALUES (?, ?)",
         (utcnow_iso(), external_id),
     )
     conn.commit()
-    return cur.lastrowid
+    row = conn.execute(
+        "SELECT id FROM users WHERE external_id = ?", (external_id,)
+    ).fetchone()
+    return row[0]
 
 
-def log_event(conn: sqlite3.Connection, user_id, type_: str, payload: dict) -> None:
+def log_event(
+    conn: sqlite3.Connection,
+    user_id,
+    type_: str,
+    payload: dict,
+    commit: bool = True,
+) -> None:
     """Append one event. Payload values must be JSON-serializable;
-    Decimals should be passed as strings by the caller."""
+    Decimals should be passed as strings by the caller.
+
+    Execution code passes commit=False so the event lands in the same
+    transaction as the purchase/ledger rows it describes: the log can
+    never claim a charge that rolled back, or miss one that committed.
+    """
     conn.execute(
         "INSERT INTO events (user_id, type, payload_json, created_at)"
         " VALUES (?, ?, ?, ?)",
         (user_id, type_, json.dumps(payload), utcnow_iso()),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
+
+
+def find_user(conn: sqlite3.Connection, external_id: str):
+    return conn.execute(
+        "SELECT * FROM users WHERE external_id = ?", (external_id,)
+    ).fetchone()
