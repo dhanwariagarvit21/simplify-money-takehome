@@ -292,6 +292,25 @@ _FAMILY = re.compile(
 
 _FD = re.compile(r"\bfd\b|fixed deposit", re.IGNORECASE)
 
+# Price-of-the-commodity questions: "what is the price of gold",
+# "gold price today", "what's gold trading at", "sona ka bhav kya
+# hai", "gold ka rate kya hai", "per gram gold price", "how much
+# is 1 gram gold". Distinct from amount_question ("how much gold
+# for ₹500?" computes grams for an amount).
+_PRICE_QUESTION = re.compile(
+    r"\bprice\b|\bbhav\b|\bbhaav\b|\brate\b|trading at"
+    r"|per\s*(1\s*)?gram|per\s*10\s*g\b"
+    r"|how much is (1\s*|one\s+|ek\s+)?(gram|g\b|gold|sona)"
+    r"|(1\s*|one\s+|ek\s+)gram (gold|sona)?\s*(ka|ki|price|rate|cost)?"
+    r"|kitne ka (hai\s+)?(sona|gold)|(sona|gold) kitne ka",
+    re.IGNORECASE,
+)
+
+_BUY_VERB = re.compile(
+    r"\bbuy\b|purchase|kharid|invest|lena hai|le lo|chahiye",
+    re.IGNORECASE,
+)
+
 
 def _fmt_rupees(amount: Decimal) -> str:
     return f"₹{amount:,.2f}"
@@ -488,6 +507,55 @@ def handle_message(
             "If you're curious, starting with ₹10 lets you learn "
             "with almost nothing at risk. " + DISCLAIMER,
             suggestions=["Buy ₹10 gold", "Gold vs FD?"],
+        )
+
+    # 7b. Price question: answer the commodity price first, then
+    #     one short smallest-start line — never spiel-only. A buy
+    #     verb with a stated amount stays a purchase ("buy gold
+    #     for 500"), and "how much gold for ₹500" stays an amount
+    #     question even if it mentions today's price.
+    if (
+        _PRICE_QUESTION.search(lowered)
+        and (has_gold or "gram" in lowered)
+        and not (_BUY_VERB.search(lowered) and amount is not None)
+        and not re.search(
+            r"how much gold|kitna (gold|sona)|kitne gram|how many grams",
+            lowered,
+        )
+    ):
+        try:
+            price = provider.get_price()
+        except PriceUnavailable:
+            return _result(
+                "price_question",
+                "I can't fetch the gold price right now, so I won't "
+                "quote you a number I can't stand behind. Please "
+                "try again in a bit — nothing has been charged.",
+                suggestions=["Buy ₹10 gold"],
+            )
+        per_gram = money.to_rupees(price.price_per_gram)
+        per_10g = money.to_rupees(price.price_per_gram * 10)
+        if price.stale:
+            source_note = (
+                f"That's the last known price as of "
+                f"{price.as_of.strftime('%d %b %H:%M UTC')} "
+                f"(source: {price.source}); the live price is "
+                "unavailable right now."
+            )
+        elif price.source == "hardcoded-fallback":
+            source_note = (
+                "Source: fallback price — no live price feed is "
+                "configured in this build."
+            )
+        else:
+            source_note = f"Source: {price.source}."
+        return _result(
+            "price_question",
+            f"Gold is {_fmt_rupees(per_gram)} per gram "
+            f"({_fmt_rupees(per_10g)} per 10 g). {source_note} "
+            "You can start with as little as ₹10 if you want to "
+            "try it.",
+            suggestions=["Buy ₹10 gold", "How much gold for ₹500?"],
         )
 
     # 8. Start a SIP.

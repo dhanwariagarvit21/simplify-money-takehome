@@ -243,6 +243,73 @@ def test_gift_gold():
     assert r["action"]["type"] == "confirm_gift"
 
 
+# --- price question: commodity price, not the minimum spiel -------------
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "what is the price of gold",
+        "gold price",
+        "gold price today",
+        "what's gold trading at",
+        "per gram gold price",
+        "how much is 1 gram gold",
+        "sona ka bhav kya hai",
+        "gold ka rate kya hai",
+        "ek gram sona kitne ka hai",
+    ],
+)
+def test_price_question_answers_price_first(message):
+    r = chat(message)
+    assert r["intent"] == "price_question"
+    assert r["action"] is None
+    # Price first (per gram + per 10 g), one short ₹10 line after.
+    assert "₹13,500.00 per gram" in r["reply"]
+    assert "₹135,000.00 per 10 g" in r["reply"]
+    assert r["reply"].index("per gram") < r["reply"].index("₹10")
+
+
+def test_price_question_stale_disclosed(monkeypatch):
+    provider = PriceProvider(ttl_seconds=0)
+    provider.get_price()  # warm the cache
+    monkeypatch.setenv("PRICE_SOURCE_DOWN", "1")
+    r = handle_message(
+        "sona ka bhav kya hai", price_provider=provider, today=TODAY
+    )
+    assert r["intent"] == "price_question"
+    assert "₹13,500.00 per gram" in r["reply"]
+    assert "last known price as of" in r["reply"]
+    assert "live price is unavailable" in r["reply"]
+
+
+def test_price_question_price_down_refuses(monkeypatch):
+    monkeypatch.setenv("PRICE_SOURCE_DOWN", "1")
+    provider = PriceProvider()  # cold cache
+    r = handle_message(
+        "what is the price of gold", price_provider=provider, today=TODAY
+    )
+    assert r["intent"] == "price_question"
+    assert r["action"] is None
+    assert "nothing has been charged" in r["reply"]
+    assert "per gram" not in r["reply"]  # no invented quote
+
+
+def test_price_question_does_not_steal_amount_or_buy():
+    # Regression: grams-for-amount stays amount_question, even
+    # when it mentions price; buy verb + amount stays a purchase.
+    assert chat("how much gold for 500")["intent"] == "amount_question"
+    assert (
+        chat("how much gold for 500 at today's price")["intent"]
+        == "amount_question"
+    )
+    r = chat("buy gold for 500")
+    assert r["intent"] == "buy_gold_one_time"
+    assert r["action"]["type"] == "confirm_purchase"
+    assert chat("buy gold")["intent"] == "buy_gold_one_time"
+    assert chat("gold")["intent"] == "vague_gold"
+
+
 # --- price behaviour in conversation ------------------------------------
 
 

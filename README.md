@@ -69,7 +69,9 @@ Amounts are re-validated and the price re-fetched at execution
 time; the chat quote is never trusted as the charge. Intents
 handled: one-time buy,
 start/pause/cancel SIP, gift gold, advice questions, amount
-questions ("how much gold for ₹500?"), gold-vs-FD, family claims,
+questions ("how much gold for ₹500?"), price questions ("what is
+the price of gold", "sona ka bhav kya hai" — answered with the
+per-gram price first, then one ₹10 line), gold-vs-FD, family claims,
 vague "gold", off-topic (ITR, cab, weather…), prompt injection /
 system-prompt extraction, greetings — in English and Hinglish
 ("har mahine 100 ka gold SIP", "10 rupees me kitna gold milega").
@@ -113,7 +115,7 @@ curl -s localhost:8000/users/garvit/events
 ## Tests
 
 ```bash
-python -m pytest -q   # 124 tests
+python -m pytest -q   # 136 tests
 ```
 
 ## Structure
@@ -257,7 +259,7 @@ caught it:
   test kept as the regression test.
 
 I don't claim I typed every line; I do claim I can explain every
-decision above and that the test suite (124 tests) is what I
+decision above and that the test suite (136 tests) is what I
 relied on to catch the cases where the generated code was wrong.
 
 ## Unfinished / known limitations
