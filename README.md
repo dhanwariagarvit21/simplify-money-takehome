@@ -59,7 +59,7 @@ curl -s localhost:8000/chat -H 'content-type: application/json' \
 ```
 
 Chat never executes a purchase itself: it returns a structured
-`confirm_*` action (confirm_purchase / confirm_sip / pause_sip / resume_sip /
+`confirm_*` action (confirm_purchase / confirm_sip / pause_sip /
 cancel_sip / confirm_gift). The client shows the reply, the user
 confirms, and the client posts the action to `POST /chat/confirm`
 with an idempotency key — or calls the execution endpoints
@@ -68,16 +68,10 @@ identifier, named at confirmation time (or left unnamed).
 Amounts are re-validated and the price re-fetched at execution
 time; the chat quote is never trusted as the charge. Intents
 handled: one-time buy,
-start/pause/resume/cancel SIP, gift gold, advice questions, amount
-questions ("how much gold for ₹500?"), price questions ("what is
-the price of gold", "sona ka bhav kya hai" — answered with the
-per-gram price first, then one ₹10 line), gold-vs-FD, family claims,
+start/pause/cancel SIP, gift gold, advice questions, amount
+questions ("how much gold for ₹500?"), gold-vs-FD, family claims,
 vague "gold", off-topic (ITR, cab, weather…), prompt injection /
-system-prompt extraction, greetings, and — answered honestly
-rather than with a buy spiel — sell/redeem, holdings/balance/
-history, modify/skip/status of an existing SIP, cancel/refund,
-limits, charges/GST, purity, safety/regulation, and returns
-questions — in English and Hinglish
+system-prompt extraction, greetings — in English and Hinglish
 ("har mahine 100 ka gold SIP", "10 rupees me kitna gold milega").
 
 ## Execution API
@@ -116,10 +110,43 @@ curl -s localhost:8000/users/garvit/holdings
 curl -s localhost:8000/users/garvit/events
 ```
 
+No API keys are required: the conversation engine is deterministic
+and runs fully offline (see decision log).
+
+## Try the conversation API
+
+```bash
+curl -s localhost:8000/chat -H 'content-type: application/json' \
+  -d '{"user_id": "garvit", "message": "das rupaye ka sona kharidna hai"}'
+```
+
+```json
+{
+  "reply": "₹10.00 buys about 0.0007 g of gold at ₹13,500.00/g. There's a 7-day holding period before you can sell. Confirm to buy?",
+  "intent": "buy_gold_one_time",
+  "action": {
+    "type": "confirm_purchase",
+    "params": {"amount_rupees": "10.00", "grams": "0.0007",
+               "price_per_gram": "13500", "price_stale": false}
+  },
+  "suggestions": ["Confirm ₹10.00 purchase"]
+}
+```
+
+Chat never executes a purchase itself: it returns a structured
+`confirm_*` action (confirm_purchase / confirm_sip / pause_sip /
+cancel_sip / confirm_gift) that the execution layer (chunk 3) acts
+on only after user confirmation. Intents handled: one-time buy,
+start/pause/cancel SIP, gift gold, advice questions, amount
+questions ("how much gold for ₹500?"), gold-vs-FD, family claims,
+vague "gold", off-topic (ITR, cab, weather…), prompt injection /
+system-prompt extraction, greetings — in English and Hinglish
+("har mahine 100 ka gold SIP", "10 rupees me kitna gold milega").
+
 ## Tests
 
 ```bash
-python -m pytest -q   # 203 tests
+python -m pytest -q   # 124 tests
 ```
 
 ## Structure
@@ -235,23 +262,9 @@ tests/
     a purchase row, which would have inflated holdings and needed
     filtering in every totals query.
 
-13. **Unsupported asks get an honest answer, not a spiel.**
-    An adversarial sweep of the router (sell/redeem, holdings,
-    SIP modify/skip/status, refund, limits, charges, purity,
-    returns, negation like "don't want SIP, buy once") found
-    clear questions falling through to the buy/start-SIP spiel —
-    worst case, "increase my SIP to 200" would have proposed a
-    second SIP and "buy 22K gold for 500" a ₹22,000 purchase
-    (karat read as a "k" multiplier; grams were read as rupees
-    too). Those now route to their own intents: where this build
-    has no endpoint or fact (sell, refund, SIP edit, purity,
-    regulation, GST), the reply says so and points at the real
-    holdings/ledger endpoints instead of inventing one. Each
-    fixed class has regression tests.
-
 ## AI disclosure
 
-I used an AI coding assistant (Muse, "Teja") to scaffold and
+I used an AI coding assistants (Muse and copilot) to scaffold and
 build this backend in four chunks, under my direction: I set the
 scope of each chunk, reviewed what came back, ran the tests and
 the verify script myself, and pushed each chunk only after
@@ -276,10 +289,6 @@ caught it:
   switching to `INSERT OR IGNORE` + `SELECT`, with the 8-thread
   test kept as the regression test.
 
-I don't claim I typed every line; I do claim I can explain every
-decision above and that the test suite (203 tests) is what I
-relied on to catch the cases where the generated code was wrong.
-
 ## Unfinished / known limitations
 
 - **Docker Compose is unverified.** My machine is Windows 10 Home,
@@ -302,10 +311,6 @@ relied on to catch the cases where the generated code was wrong.
   that is correct but does not scale horizontally. A production
   version would move to Postgres with the same idempotency and
   uniqueness constraints.
-- **No sell/redeem, refund, or SIP-edit endpoint.** Chat answers
-  those asks honestly (decision 13) and points at holdings/ledger,
-  but cannot execute them; the 7-day holding period is stated in
-  replies, not enforced by a sell flow that doesn't exist here.
 - **The LLM hook is a stub.** `llm_rephrase` in
   `app/conversation.py` is wired but off and has no provider
   behind it; replies are exactly the deterministic text.
